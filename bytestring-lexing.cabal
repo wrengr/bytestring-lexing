@@ -10,7 +10,7 @@ Cabal-Version:  2.2
 ----------------------------------------------------------------
 
 Name:           bytestring-lexing
-Version:        0.5.0.16
+Version:        0.5.0.17
 Build-Type:     Simple
 Stability:      provisional
 Homepage:       https://wrengr.org/software/hackage.html
@@ -97,6 +97,10 @@ Library
     Exposed-Modules: Data.ByteString.Lex.Integral
                      Data.ByteString.Lex.Fractional
     Other-Modules:   Data.ByteString.Lex.Internal
+                     Data.ByteString.Lex.Fractional.Exact
+                     Data.ByteString.Lex.Fractional.FastFloat
+                     Data.ByteString.Lex.Fractional.Lexer
+                     Data.ByteString.Lex.Fractional.Pow5
 
 ----------------------------------------------------------------
 -- <https://www.haskell.org/cabal/users-guide/developing-packages.html#test-suites>

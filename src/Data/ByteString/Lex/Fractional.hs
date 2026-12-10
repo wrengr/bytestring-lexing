@@ -46,10 +46,17 @@ module Data.ByteString.Lex.Fractional
 import           Data.ByteString              (ByteString)
 import qualified Data.ByteString              as BS
 import qualified Data.ByteString.Unsafe       as BSU
+import           Data.Ratio                   ((%))
 import           Data.Word                     (Word8)
 import qualified Data.ByteString.Lex.Integral as I
 import           Data.ByteString.Lex.Integral (readSigned)
 import           Data.ByteString.Lex.Internal
+import           Data.ByteString.Lex.Fractional.FastFloat
+                    ( readDecimalDouble
+                    , readExponentialDouble
+                    , readDecimalFloat
+                    , readExponentialFloat
+                    )
 
 ----------------------------------------------------------------
 ----------------------------------------------------------------
@@ -85,10 +92,13 @@ pair !x !y = (x,y)
 -- than can be represented. Even for types with unlimited precision
 -- (e.g., 'Rational'), you may want to check out 'readDecimalLimited'.
 readDecimal :: (Fractional a) => ByteString -> Maybe (a, ByteString)
+{-# INLINE [1] readDecimal #-}
 {-# SPECIALIZE readDecimal ::
-    ByteString -> Maybe (Float,    ByteString),
-    ByteString -> Maybe (Double,   ByteString),
     ByteString -> Maybe (Rational, ByteString) #-}
+{-# RULES
+    "bytestring-lexing:readDecimal/Double" readDecimal = readDecimalDouble;
+    "bytestring-lexing:readDecimal/Float"  readDecimal = readDecimalFloat
+  #-}
 readDecimal xs =
     case I.readDecimal xs of
     Nothing          -> Nothing
@@ -101,9 +111,10 @@ readDecimal xs =
                 case I.readDecimal ys0 of
                 Nothing         -> justPair (fromInteger whole) ys
                 Just (part, zs) ->
-                    let base = 10 ^ (BS.length ys - 1 - BS.length zs)
-                        frac = fromInteger whole + (fromInteger part / base)
-                    in justPair frac zs
+                    let !k        = BS.length ys - 1 - BS.length zs
+                        !base     = 10 ^ k :: Integer
+                        !mantissa = whole * base + part
+                    in justPair (fromRational (mantissa % base)) zs
 
 
 ----------------------------------------------------------------
@@ -201,23 +212,50 @@ readOctal xs =
 -- precision than can be represented. Even for types with unlimited
 -- precision, you may want to check out 'readExponentialLimited'.
 readExponential :: (Fractional a) => ByteString -> Maybe (a, ByteString)
+{-# INLINE [1] readExponential #-}
 {-# SPECIALIZE readExponential ::
-    ByteString -> Maybe (Float,    ByteString),
-    ByteString -> Maybe (Double,   ByteString),
     ByteString -> Maybe (Rational, ByteString) #-}
+{-# RULES
+    "bytestring-lexing:readExponential/Double" readExponential = readExponentialDouble;
+    "bytestring-lexing:readExponential/Float"  readExponential = readExponentialFloat
+  #-}
 readExponential xs =
-    case readDecimal xs of
-    Nothing         -> Nothing
-    Just (frac, ys) ->
+    case readDecimalParts xs of
+    Nothing              -> Nothing
+    Just (mant, ex0, ys) ->
         case BS.uncons ys of
-        Nothing         -> justPair frac BS.empty
+        Nothing         -> justPair (fromDecimalExp mant ex0) BS.empty
         Just (y0,ys0)
-            | isNotE y0 -> justPair frac ys
+            | isNotE y0 -> justPair (fromDecimalExp mant ex0) ys
             | otherwise ->
                 -- HACK: monomorphizing @e::Int@ for performance!
                 case readSigned I.readDecimal ys0 of
-                Nothing      -> justPair frac ys
-                Just (ex,zs) -> justPair (frac * (10 ^^ (ex::Int))) zs
+                Nothing      -> justPair (fromDecimalExp mant ex0) ys
+                Just (ex,zs) -> justPair (fromDecimalExp mant (ex0 + (ex::Int))) zs
+
+readDecimalParts :: ByteString -> Maybe (Integer, Int, ByteString)
+readDecimalParts xs =
+    case I.readDecimal xs of
+    Nothing          -> Nothing
+    Just (whole, ys) -> Just (readFracParts whole ys)
+
+readFracParts :: Integer -> ByteString -> (Integer, Int, ByteString)
+readFracParts !whole ys =
+    case BS.uncons ys of
+    Just (y0, ys0) | not (isNotPeriod y0) ->
+        case I.readDecimal ys0 of
+        Just (part, zs) ->
+            let !k = BS.length ys - 1 - BS.length zs
+            in (whole * (10 ^ k) + part, negate k, zs)
+        Nothing -> (whole, 0, ys)
+    _ -> (whole, 0, ys)
+
+fromDecimalExp :: Fractional a => Integer -> Int -> a
+{-# INLINE fromDecimalExp #-}
+fromDecimalExp !m !e
+    | m == 0    = 0
+    | e >= 0    = fromInteger (m * (10 ^ e))
+    | otherwise = fromRational (m % (10 ^ negate e))
 
 
 ----------------------------------------------------------------
@@ -253,14 +291,11 @@ fromDF :: Fractional a => DecimalFraction a -> a
 {-# INLINE fromDF #-}
 fromDF (DF frac scale)
     -- Avoid possibility of returning NaN
-    -- TODO: really, ought to check @fromInteger frac == 0@...
     | frac  == 0        = 0
     -- Avoid throwing an error due to @negate minBound == minBound@
     | scale == minBound = fromInteger frac * (10 ^^ toInteger scale)
-    -- Now we're safe for the default implementation
-    | otherwise         = fromInteger frac * (10 ^^ scale)
-    -- TODO: manually implement (^^) so that we get @_ / (10^ _)@
-    -- instead of @_ * recip (10^ _)@ for negative exponents?
+    -- Single-rounding exact conversion (avoids double rounding and subnormal underflow)
+    | otherwise         = fromDecimalExp frac scale
 
 
 -- | Scale a decimal fraction by some power of 10.
